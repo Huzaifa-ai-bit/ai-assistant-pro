@@ -1,143 +1,296 @@
-import datetime
 import os
 import re
-import requests
-from flask import Flask, request, jsonify
+import json
 import sympy as sp
+import requests
+from flask import Flask, request, Response, jsonify, render_template
+from duckduckgo_search import DDGS
 
 app = Flask(__name__)
-CREATOR = "Mohammed Huzaifa Noorulhaq Khan"
 
-def solve_math(text):
-    q = text.lower().strip().rstrip("?")
-    x = sp.Symbol("x")
-    try:
-        if "derivative of" in q or "differentiate" in q:
-            expr = re.sub(r".*(derivative of|differentiate)\s*", "", q)
-            expr = re.sub(r"(\d)(x)", r"\1*\2", expr.replace("^", "**"))
-            return f"Derivative: {str(sp.diff(sp.sympify(expr), x)).replace('**', '^').replace('*', '')}"
-        if "integrate" in q or "integral of" in q:
-            expr = re.sub(r".*(integrate|integral of)\s*", "", q)
-            expr = re.sub(r"(\d)(x)", r"\1*\2", expr.replace("^", "**"))
-            return f"Integral: {str(sp.integrate(sp.sympify(expr), x)).replace('**', '^').replace('*', '')} + C"
-        if "=" in q and "x" in q:
-            clean = re.sub(r"^(solve|quadratic|find)\s+", "", q)
-            lhs, rhs = clean.split("=", 1)
-            lhs = re.sub(r"(\d)(x)", r"\1*\2", lhs.replace("^", "**"))
-            rhs = re.sub(r"(\d)(x)", r"\1*\2", rhs.replace("^", "**"))
-            sols = sp.solve(sp.Eq(sp.sympify(lhs), sp.sympify(rhs)), x)
-            if sols:
-                return "Solution: " + ", ".join([f"x = {s}" for s in sols])
-        calc = re.sub(r"^(what is|calculate|evaluate|find)\s+", "", q)
-        calc = calc.replace("×", "*").replace("÷", "/").replace("^", "**")
-        if re.fullmatch(r"[0-9+\-*/().\s sqrt sin cos tan log pi e]+", calc) and any(c.isdigit() for c in calc):
-            return f"Answer = {sp.N(sp.sympify(calc), 8)}"
-    except Exception:
-        pass
+# Reads your API key safely from Render's Environment Variables
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+MODEL_NAME = "openai/gpt-oss-120b"
+CREATOR_NAME = "Mohammed Huzaifa Noorulhaq Khan"
+# =================================================
+
+chat_history = [
+    {
+        "role": "system",
+        "content": (
+            f"You are a highly intelligent, fast, and helpful AI assistant created by {CREATOR_NAME}. "
+            f"Whenever anyone asks who created you, who made you, who built you, or who your owner is, "
+            f"proudly state that you were created by {CREATOR_NAME}. "
+            "Use clean Markdown formatting (bolding, bullet points, code blocks)."
+        )
+    }
+]
+
+def check_creator(query):
+    keys = [
+        "who created", "who made", "who built", "who developed",
+        "your creator", "your developer", "your owner", "creator", "developer"
+    ]
+    if any(k in query.lower() for k in keys):
+        return (
+            f"### Creator Information\n\n"
+            f"I was created and developed by **{CREATOR_NAME}**.\n\n"
+            f"* **Architect & Developer:** {CREATOR_NAME}\n"
+            f"* **AI Engine:** Groq High-Speed Streaming + SymPy Math + Live Web Search"
+        )
     return None
 
-def chat_logic(text, lang):
-    q = text.lower().strip().rstrip("?!.")
-    if any(k in q for k in ["who made", "who created", "creator", "developer", "huzaifa", "किसने बनाया", "कोणी बनवले", "کس نے بنایا"]):
-        if lang == "hi":
-            return f"मुझे {CREATOR} ने बनाया है, भाई!"
-        if lang == "mr":
-            return f"मला {CREATOR} यांनी बनवले आहे, मित्रा!"
-        if lang == "ur":
-            return f"مجھے {CREATOR} نے بنایا ہے، بھائی!"
-        return f"I was created by {CREATOR}, bro!"
-    if any(k in q for k in ["who are you", "your name", "तुम्हारा नाम", "तुझे नाव", "تمہارا نام"]):
-        return f"I am Buddy Pro 3.0, created by {CREATOR}."
-    if q in ["time", "date", "what time is it", "what is the date"]:
-        ist_now = datetime.datetime.utcnow() + datetime.timedelta(hours=5, minutes=30)
-        return ist_now.strftime("It is %I:%M %p IST on %A, %d %B %Y, bro!")
-    if q in ["hi", "hello", "hey", "yo", "namaste", "namaskar", "salam"]:
-        return "Yo bro! Ask me any encyclopedia question or tough math!"
-    return None
-
-def wiki_search(query, lang="en"):
-    clean = re.sub(r"^(who is|who was|what is|what are|tell me about|explain|define|how do|how does)\s+", "", query.strip(), flags=re.I).rstrip("?").strip() or query.strip()
-    headers = {"User-Agent": "BuddyPro3Web/3.0"}
-    for lg in ([lang, "en"] if lang != "en" else ["en"]):
+def solve_math(query):
+    c = query.lower().replace("calculate", "").replace("solve", "").strip()
+    if re.fullmatch(r"[0-9+\-*/().^x=a-z\s]+", c) and any(op in c for op in "+-*/^"):
         try:
-            url = f"https://{lg}.wikipedia.org/w/api.php"
-            r1 = requests.get(url, params={"action": "query", "list": "search", "srsearch": clean, "srlimit": 1, "format": "json"}, headers=headers, timeout=6).json()
-            hits = r1.get("query", {}).get("search", [])
-            if not hits:
-                continue
-            title = hits[0]["title"]
-            r2 = requests.get(url, params={"action": "query", "prop": "extracts", "exintro": 1, "explaintext": 1, "redirects": 1, "titles": title, "format": "json"}, headers=headers, timeout=6).json()
-            ext = next(iter(r2.get("query", {}).get("pages", {}).values())).get("extract", "").strip()
-            if ext:
-                return f"{title}:\n" + ". ".join(ext.split(". ")[:3]) + "."
+            expr = c.replace("^", "**")
+            if "=" in expr:
+                lhs, rhs = expr.split("=", 1)
+                sol = sp.solve(sp.sympify(lhs) - sp.sympify(rhs), sp.Symbol("x"))
+                return f"SymPy Exact Solution: x = {sol}"
+            return f"SymPy Exact Calculation: {sp.simplify(sp.sympify(expr))}"
         except Exception:
-            pass
-    return "No exact encyclopedia match found, bro! Check spelling or rephrase."
+            return None
+    return None
 
-PAGE = (
-    "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1'>"
-    "<title>Buddy Pro 3.0 - Mohammed Huzaifa Noorulhaq Khan</title><style>"
-    "*{box-sizing:border-box;margin:0;padding:0;font-family:sans-serif}"
-    "body{background:#0b1021;color:#fff;display:flex;justify-content:center;align-items:center;height:100dvh;padding:6px}"
-    ".app{width:100%;max-width:520px;height:100%;max-height:92dvh;background:#141c33;border-radius:20px;border:1px solid #2d3b66;display:flex;flex-direction:column;overflow:hidden}"
-    ".top{background:linear-gradient(90deg,#3b82f6,#8b5cf6);padding:12px;text-align:center;position:relative}"
-    "#clr{position:absolute;right:12px;top:12px;background:rgba(0,0,0,.3);padding:5px 9px;border-radius:10px;border:none;color:#fff;cursor:pointer}"
-    ".msgs{flex:1;padding:14px;overflow-y:auto;display:flex;flex-direction:column;gap:10px}"
-    ".msg{max-width:85%;padding:10px 14px;border-radius:14px;font-size:.92rem;line-height:1.4;white-space:pre-line}"
-    ".user{align-self:flex-end;background:#3b82f6}.bot{align-self:flex-start;background:#1f2a48;border:1px solid #324270}"
-    ".chips{display:flex;gap:6px;padding:8px 12px;overflow-x:auto;background:#0f1629}"
-    ".chip{background:#1f2a48;color:#93c5fd;border:1px solid #3b82f6;padding:5px 10px;border-radius:14px;font-size:.75rem;white-space:nowrap;cursor:pointer}"
-    ".bar{display:flex;padding:10px;background:#0d1324;gap:6px}"
-    "input{flex:1;padding:10px 14px;border-radius:20px;border:1px solid #334155;background:#1e293b;color:#fff;outline:none;font-size:16px}"
-    ".bar button{padding:10px 12px;border:none;border-radius:20px;background:#3b82f6;color:#fff;font-weight:bold;cursor:pointer}"
-    "#vtog{background:#10b981}#vtog.off,#mic.on{background:#ef4444}</style></head><body>"
-    "<div class='app'><div class='top'><button id='clr'>🗑️</button><h1>⚡ Buddy Pro 3.0</h1>"
-    "<p style='font-size:.75rem'>Created by Mohammed Huzaifa Noorulhaq Khan</p>"
-    "<p style='font-size:.75rem;color:#000;font-weight:bold'>Buddy can make mistakes</p></div>"
-    "<div class='msgs' id='msgs'></div><div class='chips'>"
-    "<div class='chip' onclick=\"qk('Who is Chhatrapati Shivaji Maharaj?')\">Shivaji Maharaj</div>"
-    "<div class='chip' onclick=\"qk('Solve x^2 - 5x + 6 = 0')\">Solve x²-5x+6=0</div>"
-    "<div class='chip' onclick=\"qk('Derivative of 6x^4')\">Derivative 6x⁴</div>"
-    "<div class='chip' onclick=\"qk('Who created you?')\">Creator</div></div>"
-    "<div class='bar'><input id='inp' placeholder='Ask encyclopedia or math...'>"
-    "<button id='send'>Send</button><button id='mic'>🎤</button><button id='vtog'>🔊</button></div></div>"
-    "<script>"
-    "const msgs=document.getElementById('msgs'),inp=document.getElementById('inp'),send=document.getElementById('send'),mic=document.getElementById('mic'),vtog=document.getElementById('vtog'),clr=document.getElementById('clr');"
-    "let vOn=true;"
-    "function detectLang(t){for(let i=0;i<t.length;i++){const c=t.charCodeAt(i);if(c>=1536&&c<=1791)return'ur';if(c>=2304&&c<=2431)return(t.includes('आहे')||t.includes('काय'))?'mr':'hi'}return'en'}"
-    "function speak(t,lg){if(!vOn||!('speechSynthesis'in window))return;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t.replace(/[*#⚡]/g,''));u.lang=lg==='hi'?'hi-IN':lg==='mr'?'mr-IN':lg==='ur'?'ur-PK':'en-IN';speechSynthesis.speak(u)}"
-    "vtog.onclick=()=>{vOn=!vOn;vtog.textContent=vOn?'🔊':'🔇';vtog.classList.toggle('off',!vOn);if(!vOn)speechSynthesis.cancel()};"
-    "const SR=window.SpeechRecognition||window.webkitSpeechRecognition;let rec=SR?new SR():null;"
-    "if(rec){rec.onstart=()=>mic.classList.add('on');rec.onend=()=>mic.classList.remove('on');rec.onresult=e=>{inp.value=e.results[0][0].transcript;run()}}"
-    "mic.onclick=()=>{if(rec)try{rec.start()}catch(e){}};"
-    "function add(t,r,s=true){const d=document.createElement('div');d.className='msg '+r;d.textContent=t;msgs.appendChild(d);msgs.scrollTop=msgs.scrollHeight;if(s)localStorage.setItem('bp3_m',msgs.innerHTML);return d}"
-    "clr.onclick=()=>{localStorage.removeItem('bp3_m');msgs.innerHTML='';add('Chat cleared, bro!','bot')};"
-    "if(localStorage.getItem('bp3_m'))msgs.innerHTML=localStorage.getItem('bp3_m');else add('Yo bro! I am Buddy Pro 3.0, created by Mohammed Huzaifa Noorulhaq Khan. Ask me anything!','bot');"
-    "function qk(t){inp.value=t;run()}send.onclick=run;inp.onkeypress=e=>{if(e.key==='Enter')run()};"
-    "async function run(){const t=inp.value.trim();if(!t)return;inp.value='';add(t,'user');const tp=add('Thinking... ⚡','bot',false),lg=detectLang(t);"
-    "try{const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:t,lang:lg})});"
-    "if(!r.ok)throw new Error('HTTP '+r.status);"
-    "const d=await r.json();tp.remove();add(d.reply,'bot');speak(d.reply,lg)}catch(e){tp.textContent='Error: '+e.message}}"
-    "</script></body></html>"
-)
+def search_web(query):
+    triggers = ["news", "today", "current", "latest", "weather", "price", "score", "2026"]
+    if any(w in query.lower() for w in triggers):
+        try:
+            with DDGS() as ddgs:
+                res = list(ddgs.text(query, max_results=3))
+                if res:
+                    return "Live Web Search Results:\n" + "\n".join([f"- {r['title']}: {r['body']}" for r in res])
+        except Exception:
+            return None
+    return None
+HTML_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Pro - Mohammed Huzaifa Noorulhaq Khan</title>
+<script src="https://jsdelivr.net"></script>
+<style>
+body{font-family:system-ui,-apple-system,sans-serif;background:#131314;color:#e3e3e3;margin:0;display:flex;flex-direction:column;height:100vh}
+header{background:#1e1f20;padding:14px 24px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #333}
+h2{margin:0;font-size:1.15rem;color:#a8c7fa} small{color:#9aa0a6}
+button{background:#333537;color:#e3e3e3;border:1px solid #444;padding:8px 14px;border-radius:6px;cursor:pointer}
+button:hover{background:#444746}
+.cbtn{background:#1a3353;color:#a8c7fa;border-color:#3b6ba5}
+#chat{flex:1;overflow-y:auto;padding:20px;max-width:850px;width:100%;margin:0 auto;box-sizing:border-box}
+.msg{margin-bottom:16px;line-height:1.6;padding:14px 18px;border-radius:12px;max-width:85%;word-wrap:break-word}
+.user{background:#2b2d30;margin-left:auto}
+.bot{background:#1e1f20;border:1px solid #2e3033;margin-right:auto}
+.bot pre{background:#0d0d0d;padding:12px;border-radius:8px;overflow-x:auto}
+.bot code{font-family:monospace;color:#8ab4f8}
+.badge{font-size:0.75rem;color:#8ab4f8;display:block;margin-bottom:6px;font-weight:bold}
+#bar{background:#1e1f20;padding:15px;border-top:1px solid #333;display:flex;justify-content:center}
+.wrap{max-width:850px;width:100%;display:flex;gap:10px}
+input{flex:1;background:#2b2d30;border:1px solid #444;color:#fff;padding:14px;border-radius:24px;font-size:1rem;outline:none}
+input:focus{border-color:#a8c7fa}
+.sbtn{background:#a8c7fa;color:#062e6f;border:none;padding:0 24px;border-radius:24px;font-weight:bold}
+.sbtn:disabled{opacity:0.5}
+</style>
+</head>
+<body>
+<header>
+  <div><h2>AI Assistant Pro (Streaming)</h2><small>Created by <b>Mohammed Huzaifa Noorulhaq Khan</b></small></div>
+  <div><button class="cbtn" onclick="askCreator()">About Creator</button> <button onclick="clearChat()">New Chat</button></div>
+</header>
+<div id="chat">
+  <div class="msg bot">Hello! I am your high-speed AI Assistant created by <b>Mohammed Huzaifa Noorulhaq Khan</b>. Ask me anything!</div>
+</div>
+<div id="bar">
+  <div class="wrap">
+    <input id="inp" placeholder="Ask anything..." onkeypress="if(event.key==='Enter')send()">
+    <button class="sbtn" id="btn" onclick="send()">Send</button>
+  </div>
+</div>
+<script>
+const chat = document.getElementById('chat');
+const inp = document.getElementById('inp');
+const btn = document.getElementById('btn');
+
+function renderMD(text) {
+  return typeof marked !== 'undefined' ? marked.parse(text) : text.replace(/\\n/g, '<br>');
+}
+
+function addMsg(text, sender) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + sender;
+  d.innerHTML = sender === 'bot' ? renderMD(text) : text;
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+  return d;
+}
+
+function askCreator() {
+  inp.value = "Who created you?";
+  send();
+}
+
+async function send() {
+  const text = inp.value.trim();
+  if (!text) return;
+
+  addMsg(text, 'user');
+  inp.value = '';
+  btn.disabled = true;
+
+  const botDiv = document.createElement('div');
+  botDiv.className = 'msg bot';
+  botDiv.innerHTML = '<i>Connecting...</i>';
+  chat.appendChild(botDiv);
+
+  let fullText = '';
+  let badgeHTML = '';
+
+  try {
+    const response = await fetch('/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text })
+    });
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      const chunk = decoder.decode(value, { stream: true });
+      const lines = chunk.split('\\n');
+
+      for (const line of lines) {
+        if (line.startsWith('data: ')) {
+          const payload = line.slice(6);
+          if (payload === '[DONE]') break;
+          try {
+            const parsed = JSON.parse(payload);
+            if (parsed.tool) {
+              badgeHTML = `<span class="badge">${parsed.tool}</span>`;
+            }
+            if (parsed.token) {
+              fullText += parsed.token;
+              botDiv.innerHTML = badgeHTML + renderMD(fullText);
+              chat.scrollTop = chat.scrollHeight;
+            }
+          } catch (e) {}
+        }
+      }
+    }
+  } catch (err) {
+    botDiv.innerHTML = '<b>Connection Error:</b> Could not reach Python server.';
+  }
+
+  btn.disabled = false;
+  inp.focus();
+}
+
+async function clearChat() {
+  await fetch('/clear', { method: 'POST' });
+  chat.innerHTML = '<div class="msg bot">Chat cleared! How can I help you?</div>';
+}
+</script>
+</body>
+</html>"""
 
 @app.route("/")
 def index():
-    return PAGE
+    return render_template("index.html")
 
-@app.route("/chat", methods=["POST"])
-def chat():
-    try:
-        data = request.get_json(force=True, silent=True) or {}
-        msg = data.get("message", "").strip()
-        lang = data.get("lang", "en")
-        if not msg:
-            return jsonify({"reply": "Say something first, bro!"})
-        ans = solve_math(msg) or chat_logic(msg, lang) or wiki_search(msg, lang)
-        return jsonify({"reply": ans})
-    except Exception as e:
-        return jsonify({"reply": f"Server Error: {str(e)}"})
+
+@app.route("/stream", methods=["POST"])
+def stream():
+    user_msg = request.json.get("message", "").strip()
+
+    def generate():
+        if not user_msg:
+            yield f"data: {json.dumps({'token': 'Please enter a message.'})}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
+        creator_reply = check_creator(user_msg)
+        if creator_reply:
+            yield f"data: {json.dumps({'tool': 'Creator Verification', 'token': creator_reply})}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
+        tools, notes = [], []
+        math_res = solve_math(user_msg)
+        if math_res:
+            notes.append(math_res)
+            tools.append("SymPy Math")
+
+        web_res = search_web(user_msg)
+        if web_res:
+            notes.append(web_res)
+            tools.append("Live Web Search")
+
+        if tools:
+            yield f"data: {json.dumps({'tool': ' + '.join(tools)})}\n\n"
+
+        prompt = user_msg
+        if notes:
+            prompt += "\n\n[System Tool Data - Use this to answer accurately]:\n" + "\n".join(notes)
+
+        chat_history.append({"role": "user", "content": prompt})
+        recent = [chat_history[0]] + chat_history[-10:]
+
+        headers = {
+            "Authorization": f"Bearer {GROQ_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        payload = {
+            "model": MODEL_NAME,
+            "messages": recent,
+            "stream": True
+        }
+
+        api_endpoint = "https://api.groq.com" + "/openai/v1/chat/completions"
+        full_reply = ""
+        try:
+            with requests.post(api_endpoint, headers=headers, json=payload, stream=True, timeout=60) as r:
+                if r.status_code != 200:
+                    err_msg = f"**Groq API Error ({r.status_code}):** `{r.text}`"
+                    yield f"data: {json.dumps({'token': err_msg})}\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
+
+                for raw_line in r.iter_lines():
+                    if not raw_line:
+                        continue
+                    line = raw_line.decode("utf-8")
+                    if line.startswith("data: "):
+                        data_str = line[6:]
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk_json = json.loads(data_str)
+                            delta = chunk_json["choices"][0]["delta"].get("content", "")
+                            if delta:
+                                full_reply += delta
+                                yield f"data: {json.dumps({'token': delta})}\n\n"
+                        except Exception:
+                            pass
+
+            chat_history.append({"role": "assistant", "content": full_reply})
+        except Exception as e:
+            yield f"data: {json.dumps({'token': f'**Network Error:** `{e}`'})}\n\n"
+
+        yield "data: [DONE]\n\n"
+
+    return Response(generate(), mimetype="text/event-stream")
+
+@app.route("/clear", methods=["POST"])
+def clear():
+    global chat_history
+    chat_history = [chat_history[0]]
+    return jsonify({"status": "ok"})
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5050))
-    app.run(host="0.0.0.0", port=port)
+    port = int(os.environ.get("PORT", 8080))
+    app.run(host="0.0.0.0", port=port, debug=False)

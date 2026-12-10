@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Pro Live Voice - Mohammed Huzaifa Noorulhaq Khan</title>
+<script src="https://jsdelivr.net"></script>
+<style>
+body{font-family:system-ui,-apple-system,sans-serif;background:#131314;color:#e3e3e3;margin:0;display:flex;flex-direction:column;height:100vh}
+header{background:#1e1f20;padding:14px 24px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #333;flex-wrap:wrap;gap:10px}
+h2{margin:0;font-size:1.15rem;color:#a8c7fa} small{color:#9aa0a6}
+.hdr-btns{display:flex;gap:8px;flex-wrap:wrap}
+button{background:#333537;color:#e3e3e3;border:1px solid #444;padding:8px 14px;border-radius:6px;cursor:pointer;font-size:0.85rem}
+button:hover{background:#444746}
+.cbtn{background:#1a3353;color:#a8c7fa;border-color:#3b6ba5}
+.vbtn-on{background:#1e4620;color:#81c995;border-color:#34a853}
+.call-active{background:#7c1d1d !important;color:#f28b82 !important;border-color:#f28b82 !important;animation:pulse 1.2s infinite}
+#chat{flex:1;overflow-y:auto;padding:20px;max-width:850px;width:100%;margin:0 auto;box-sizing:border-box}
+.msg{margin-bottom:16px;line-height:1.6;padding:14px 18px;border-radius:12px;max-width:85%;word-wrap:break-word}
+.user{background:#2b2d30;margin-left:auto}
+.bot{background:#1e1f20;border:1px solid #2e3033;margin-right:auto}
+.bot pre{background:#0d0d0d;padding:12px;border-radius:8px;overflow-x:auto}
+.bot code{font-family:monospace;color:#8ab4f8}
+.badge{font-size:0.75rem;color:#8ab4f8;display:block;margin-bottom:6px;font-weight:bold}
+#bar{background:#1e1f20;padding:15px;border-top:1px solid #333;display:flex;justify-content:center}
+.wrap{max-width:850px;width:100%;display:flex;gap:10px;align-items:center}
+input{flex:1;background:#2b2d30;border:1px solid #444;color:#fff;padding:14px;border-radius:24px;font-size:1rem;outline:none}
+input:focus{border-color:#a8c7fa}
+.mic-btn{background:#2b2d30;color:#e3e3e3;border:1px solid #555;width:48px;height:48px;border-radius:50%;font-size:1.2rem;flex-shrink:0}
+.mic-listening{background:#5c1d1d;border-color:#f28b82;color:#f28b82;animation:pulse 1s infinite}
+@keyframes pulse{0%{transform:scale(1)}50%{transform:scale(1.06)}100%{transform:scale(1)}}
+.sbtn{background:#a8c7fa;color:#062e6f;border:none;padding:0 24px;height:48px;border-radius:24px;font-weight:bold}
+.sbtn:disabled{opacity:0.5}
+</style>
+</head>
+<body>
+<header>
+  <div><h2>AI Assistant Pro (Two-Way Voice)</h2><small>Created by <b>Mohammed Huzaifa Noorulhaq Khan</b></small></div>
+  <div class="hdr-btns">
+    <button id="live-call-btn" class="vbtn-on" onclick="toggleLiveCall()">📞 Start Two-Way Call</button>
+    <button id="voice-toggle" class="vbtn-on" onclick="toggleVoice()">🔊 Voice: ON</button>
+    <button onclick="stopSpeaking()">⏹ Stop Audio</button>
+    <button class="cbtn" onclick="askCreator()">👤 Creator</button>
+    <button onclick="clearChat()">New Chat</button>
+  </div>
+</header>
+<div id="chat">
+  <div class="msg bot">Hello! I am your two-way voice AI Assistant created by <b>Mohammed Huzaifa Noorulhaq Khan</b>. Click <b>📞 Start Two-Way Call</b> for hands-free conversation, or click 🎤 for a single question!</div>
+</div>
+<div id="bar">
+  <div class="wrap">
+    <button class="mic-btn" id="mic-btn" title="Single Voice Command" onclick="startListening()">🎤</button>
+    <input id="inp" placeholder="Speak or type anything..." onkeypress="if(event.key==='Enter')send()">
+    <button class="sbtn" id="btn" onclick="send()">Send</button>
+  </div>
+</div>
+<script>
+const chat = document.getElementById('chat');
+const inp = document.getElementById('inp');
+const btn = document.getElementById('btn');
+const micBtn = document.getElementById('mic-btn');
+const voiceToggle = document.getElementById('voice-toggle');
+const liveCallBtn = document.getElementById('live-call-btn');
+
+let voiceEnabled = true;
+let liveCallMode = false;
+let isSpeaking = false;
+
+function toggleLiveCall() {
+  liveCallMode = !liveCallMode;
+  if (liveCallMode) {
+    voiceEnabled = true;
+    voiceToggle.textContent = '🔊 Voice: ON';
+    voiceToggle.className = 'vbtn-on';
+    liveCallBtn.textContent = '🔴 End Two-Way Call';
+    liveCallBtn.classList.add('call-active');
+    startListening();
+  } else {
+    liveCallBtn.textContent = '📞 Start Two-Way Call';
+    liveCallBtn.classList.remove('call-active');
+    stopSpeaking();
+    if (rec) { try { rec.stop(); } catch (e) {} }
+  }
+}
+
+function toggleVoice() {
+  voiceEnabled = !voiceEnabled;
+  voiceToggle.textContent = voiceEnabled ? '🔊 Voice: ON' : '🔇 Voice: OFF';
+  voiceToggle.className = voiceEnabled ? 'vbtn-on' : '';
+  if (!voiceEnabled) stopSpeaking();
+}
+
+function stopSpeaking() {
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  isSpeaking = false;
+}
+
+function speakText(t) {
+  if (!voiceEnabled || !('speechSynthesis' in window)) {
+    if (liveCallMode) setTimeout(startListening, 400);
+    return;
+  }
+  stopSpeaking();
+  const clean = t.replace(/```[\s\(\S\)]*?```/g, ' Code block. ').replace(/[#*`_~>-]/g, '').trim();
+  if (!clean) {
+    if (liveCallMode) setTimeout(startListening, 400);
+    return;
+  }
+
+  const u = new SpeechSynthesisUtterance(clean);
+  u.lang = 'en-IN';
+  u.rate = 1.05;
+
+  u.onstart = () => {
+    isSpeaking = true;
+    inp.placeholder = 'AI is speaking...';
+  };
+
+  u.onend = () => {
+    isSpeaking = false;
+    inp.placeholder = 'Speak or type anything...';
+    if (liveCallMode) {
+      setTimeout(startListening, 350);
+    }
+  };
+
+  u.onerror = () => {
+    isSpeaking = false;
+    if (liveCallMode) setTimeout(startListening, 350);
+  };
+
+  window.speechSynthesis.speak(u);
+}
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+if (SR) {
+  rec = new SR();
+  rec.lang = 'en-IN';
+  rec.interimResults = false;
+
+  rec.onstart = () => {
+    stopSpeaking();
+    micBtn.classList.add('mic-listening');
+    inp.placeholder = liveCallMode ? 'Two-Way Call Active: Listening...' : 'Listening...';
+  };
+
+  rec.onresult = (e) => {
+    const transcript = e.results[0][0].transcript;
+    if (liveCallMode && /^(stop call|end call|goodbye|bye bye)$/i.test(transcript.trim())) {
+      addMsg(transcript, 'user');
+      toggleLiveCall();
+      addMsg('Two-way voice call ended. Click Start Two-Way Call anytime to talk again!', 'bot');
+      return;
+    }
+    inp.value = transcript;
+    send();
+  };
+
+  rec.onerror = (e) => {
+    micBtn.classList.remove('mic-listening');
+    if (liveCallMode && e.error === 'no-speech' && !isSpeaking) {
+      setTimeout(startListening, 400);
+    } else {
+      inp.placeholder = 'Speak or type anything...';
+    }
+  };
+
+  rec.onend = () => {
+    micBtn.classList.remove('mic-listening');
+    if (!isSpeaking) inp.placeholder = 'Speak or type anything...';
+  };
+}
+
+function startListening() {
+  if (!rec) { alert('Please use Chrome or Edge for voice commands.'); return; }
+  if (isSpeaking) return;
+  try { rec.start(); } catch (e) {}
+}
+
+function renderMD(t) {
+  return typeof marked !== 'undefined' ? marked.parse(t) : t.replace(/\n/g, '<br>');
+}
+
+function addMsg(t, s) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + s;
+  d.innerHTML = s === 'bot' ? renderMD(t) : t;
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+  return d;
+}
+
+function askCreator() {
+  inp.value = 'Who created you?';
+  send();
+}
+
+async function send() {
+  const text = inp.value.trim();
+  if (!text) return;
+  stopSpeaking();
+  if (rec) { try { rec.stop(); } catch (e) {} }
+
+  addMsg(text, 'user');
+  inp.value = '';
+  btn.disabled = true;
+
+  const botDiv = document.createElement('div');
+  botDiv.className = 'msg bot';
+  botDiv.innerHTML = '<i>Thinking...</i>';
+  chat.appendChild(botDiv);
+
+  let full = '';
+  let badge = '';
+
+  try {
+    const r = await fetch('/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text })
+    });
+    const rd = r.body.getReader();
+    const dec = new TextDecoder();
+
+    while (true) {
+      const { value, done } = await rd.read();
+      if (done) break;
+      for (const l of dec.decode(value, { stream: true }).split('\n')) {
+        if (l.startsWith('data: ')) {
+          const p = l.slice(6);
+          if (p === '[DONE]') break;
+          try {
+            const j = JSON.parse(p);
+            if (j.tool) badge = `<span class="badge">${j.tool}</span>`;
+            if (j.token) {
+              full += j.token;
+              botDiv.innerHTML = badge + renderMD(full);
+              chat.scrollTop = chat.scrollHeight;
+            }
+          } catch (e) {}
+        }
+      }
+    }
+    speakText(full);
+  } catch (e) {
+    botDiv.innerHTML = '<b>Connection Error:</b> Make sure py app.py is running.';
+    if (liveCallMode) toggleLiveCall();
+  }
+  btn.disabled = false;
+  inp.focus();
+}
+
+async function clearChat() {
+  stopSpeaking();
+  await fetch('/clear', { method: 'POST' });
+  chat.innerHTML = '<div class="msg bot">Chat cleared! Click 📞 Start Two-Way Call or type to talk.</div>';
+}
+</script>
+</body>
+</html>

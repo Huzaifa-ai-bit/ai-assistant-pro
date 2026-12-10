@@ -1,4 +1,5 @@
 flask
-sympy
 requests
+sympy
+duckduckgo-search
 gunicorn
